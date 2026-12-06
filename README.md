@@ -10,7 +10,7 @@ A REST API for an online shop, built with **ASP.NET Core 10**, **MySQL** and **R
 
 Payments go through **FakePay**, a payment-gateway simulator included in this repository. It has signed webhooks, retries, duplicate deliveries and refunds, so the whole system runs locally **with no third-party account or subscription**.
 
-> **Project status: 🚧 in development (step 1 of 5).** The skeleton is done: API and FakePay services, MySQL and Redis health checks, Docker Compose and CI. Next: accounts and the product catalog with caching. See the [roadmap](#roadmap).
+> **Project status: 🚧 in development (step 2 of 5).** Done: accounts, the product catalog and its cache, health checks, Docker Compose and CI. Next: cart, stock reservation and idempotent checkout. See the [roadmap](#roadmap).
 
 ## What it will demonstrate
 
@@ -21,6 +21,13 @@ Payments go through **FakePay**, a payment-gateway simulator included in this re
 | Webhook delivered twice, forged, or late | HMAC signature + timestamp, event dedupe in the same transaction, refund if paid after expiry | [ADR-004](docs/decisions.md#adr-004-webhook-security-and-exactly-once-effects) |
 | Customer never pays | Background worker expires the order and returns the stock | [requirements](docs/requirements.md) |
 | Heavy product traffic | HybridCache (memory + Redis) with tag invalidation | [ADR-005](docs/decisions.md#adr-005-hybridcache-memory--redis-for-product-reads) |
+
+## Done so far
+
+- Customer sign-up and sign-in with hashed passwords and JWT access tokens; the first admin is seeded from configuration; per-IP rate limit on `/api/auth/*`; the same error for an unknown email and a wrong password
+- Product catalog: create, update, deactivate; search by name or SKU, category filter, sorting, paging; prices in PHP with at most two decimals; unique SKUs
+- **Atomic stock adjustments**: 20 simultaneous deliveries all count (a read-then-write version lost 16 of them in a test)
+- **Product cache**: memory + Redis via HybridCache. Repeat reads skip MySQL, 50 simultaneous misses cause one query, a second API instance reads from Redis, and every product change clears the cache. All of this is shown by tests
 
 More: [requirements](docs/requirements.md) · [architecture, ERD and payment flow](docs/architecture.md) · [design decisions](docs/decisions.md)
 
@@ -51,6 +58,21 @@ tests/
 docs/                          # requirements, architecture, decision records
 ```
 
+## API (so far)
+
+| Method | Path | Access | Description |
+|---|---|---|---|
+| POST | `/api/auth/register` | public | Create a customer account → `201` / `409` email taken / `400` validation |
+| POST | `/api/auth/login` | public | Email + password → access token |
+| GET | `/api/auth/me` | signed in | The current user |
+| GET | `/api/products?search&category&sort&page&pageSize` | public | Active products (cached); `sort` = `Name`, `PriceAsc`, `PriceDesc`, `Newest`; admins can add `includeInactive=true` |
+| GET | `/api/products/{id}` | public | One product (cached) |
+| POST · PUT | `/api/products` · `/api/products/{id}` | admin | Create (`409` on duplicate SKU) / update or deactivate |
+| POST | `/api/products/{id}/stock-adjustments` | admin | Add or remove stock (`409` if it would go below zero) |
+| GET | `/health` · `/health/ready` | public | Liveness / readiness (MySQL + Redis) |
+
+All errors use [RFC 9457 ProblemDetails](https://www.rfc-editor.org/rfc/rfc9457). Interactive docs are at `/scalar` in Development: sign in, then use **Authorize** with the `accessToken`.
+
 ## Getting started
 
 ### Option A — Docker Compose
@@ -60,7 +82,7 @@ Requires Docker.
 ```bash
 git clone https://github.com/eksllbrs-xx/orderflow-ecommerce-api.git
 cd orderflow-ecommerce-api
-cp .env.example .env        # then change the passwords in .env
+cp .env.example .env        # then change the passwords and the JWT signing key in .env
 docker compose up --build
 ```
 
@@ -77,6 +99,9 @@ cd src/OrderFlow.Api
 dotnet user-secrets init
 dotnet user-secrets set "ConnectionStrings:OrderFlowDb" "Server=localhost;Port=3306;Database=orderflow;User=orderflow;Password=<your password>"
 dotnet user-secrets set "ConnectionStrings:Redis" "localhost:6379"
+dotnet user-secrets set "Jwt:SigningKey" "$(openssl rand -base64 48)"
+dotnet user-secrets set "SeedAdmin:Email" "admin@orderflow.local"
+dotnet user-secrets set "SeedAdmin:Password" "<a long admin password>"
 dotnet run
 ```
 
@@ -86,6 +111,12 @@ dotnet run
 |---|---|---|
 | `ConnectionStrings:OrderFlowDb` | `ConnectionStrings__OrderFlowDb` | MySQL connection string (required) |
 | `ConnectionStrings:Redis` | `ConnectionStrings__Redis` | Redis connection string (required) |
+| `Jwt:SigningKey` | `Jwt__SigningKey` | HMAC key, ≥ 32 bytes (required) |
+| `Jwt:AccessTokenMinutes` | `Jwt__AccessTokenMinutes` | Access-token lifetime (60) |
+| `SeedAdmin:Email` / `SeedAdmin:Password` | `SeedAdmin__…` | First admin account, created if missing |
+| `Auth:RateLimitPermitLimit` / `Auth:RateLimitWindowSeconds` | `Auth__…` | Auth rate limit per IP (10 per 60 s) |
+| `Cache:ProductSeconds` / `Cache:LocalSeconds` | `Cache__…` | How long product reads stay in Redis / in memory (60 s / 10 s) |
+| `Cache:InstanceName` | `Cache__InstanceName` | Redis key prefix (`orderflow:`) |
 | `Database:MigrateOnStartup` | `Database__MigrateOnStartup` | Apply EF migrations at startup (on in Development) |
 | `Serilog:MinimumLevel:Default` | `Serilog__MinimumLevel__Default` | Log level (default `Information`) |
 
@@ -97,13 +128,13 @@ Secrets are never committed. Use `.env` (git-ignored) for Docker, and user-secre
 dotnet test
 ```
 
-The integration tests start disposable MySQL and Redis containers through Testcontainers, so **Docker must be running**. Current suite: **22 tests** (16 unit + 6 integration). They cover the order state machine and the health checks, including readiness failing when MySQL or Redis is down.
+The integration tests start disposable MySQL and Redis containers through Testcontainers, so **Docker must be running**. Current suite: **57 tests** (32 unit + 25 integration). They cover the order state machine, product rules, sign-up and sign-in, roles, rate limiting, catalog search and paging, concurrent stock adjustments, the cache (hits, stampede, invalidation, a second instance reading from Redis) and health checks. A SQL-counting interceptor in the tests shows exactly when MySQL is queried.
 
 ## Roadmap
 
 - [x] Requirements, architecture and decision records
 - [x] Skeleton: API + FakePay, health checks, Docker Compose, CI
-- [ ] Accounts and product catalog with caching
+- [x] Accounts and product catalog with caching
 - [ ] Cart, stock reservation and idempotent checkout
 - [ ] Payments: FakePay sessions, signed webhooks, order expiry
 - [ ] Fulfilment, refunds and order history

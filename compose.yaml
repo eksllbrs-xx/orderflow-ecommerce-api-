@@ -52,6 +52,9 @@ services:
       ASPNETCORE_ENVIRONMENT: Development
       ConnectionStrings__OrderFlowDb: "Server=mysql;Port=3306;Database=${MYSQL_DATABASE:-orderflow};User=${MYSQL_USER:-orderflow};Password=${MYSQL_PASSWORD}"
       ConnectionStrings__Redis: "redis:6379"
+      Jwt__SigningKey: ${JWT_SIGNING_KEY:?set it in .env}
+      SeedAdmin__Email: ${SEED_ADMIN_EMAIL:-}
+      SeedAdmin__Password: ${SEED_ADMIN_PASSWORD:-}
     ports:
       - "${API_PORT:-8080}:8080"
 

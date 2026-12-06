@@ -25,6 +25,10 @@ The API talks to it through an `IPaymentGateway` interface, so a real provider w
 
 **Consequences.** The database does the check and the write as one atomic step: no retries, no long-held locks. Stock is reserved at checkout, not at "add to cart". An unpaid order holds its stock until it is paid, cancelled or expires.
 
+Admin stock adjustments (deliveries, write-offs) use the same kind of statement: `SET StockOnHand = StockOnHand + @delta WHERE … AND StockOnHand + @delta >= 0`. Editing a product's name or price saves only the changed columns, so it never overwrites stock either. A `CHECK (StockOnHand >= 0)` constraint backs this up in the database.
+
+**Verified so far.** A test sends 20 simultaneous "+5" adjustments and expects exactly 100. With the atomic statement replaced by read-then-write, the same test ended at **20**: 16 of the 20 deliveries were lost.
+
 ## ADR-003: Idempotency keys for checkout
 
 **Context.** Clients retry when a response is lost. Without protection, a retried checkout creates a second order and reserves stock twice.
@@ -50,7 +54,16 @@ The API talks to it through an `IPaymentGateway` interface, so a real provider w
 
 **Decision.** .NET's `HybridCache` with Redis as the shared second level. Product detail and list pages are cached for 60 seconds and tagged `products`. Every product write removes that tag. HybridCache also prevents a "stampede": many simultaneous misses for the same key cause one database query, not many.
 
-**Consequences.** Stock numbers on product pages can be up to 60 seconds old. That's acceptable because checkout always checks stock in the database (ADR-002).
+**Consequences.**
+- Stock numbers on product pages can be up to 60 seconds old *if they change outside the API*. Changes made through the API clear the cache straight away. That's acceptable because checkout always checks stock in the database (ADR-002).
+- Each API instance also keeps entries in its own memory. With several instances, an invalidation reaches the others' memory only when that copy expires, so memory entries last 10 seconds (`Cache:LocalSeconds`) and Redis entries 60.
+- HybridCache treats an entry stamped at the very instant of a tag invalidation as invalidated. This errs on the safe side. It showed up in the tests, whose clock was frozen, and made every entry stale until the test clock was allowed to tick.
+
+**Verified.**
+- Five repeated reads of a product and a list page cause 3 queries, not 15.
+- 50 simultaneous misses on one product cause 1 query.
+- A second API instance with an empty memory cache reads the product from Redis with 0 MySQL queries.
+- One test checks that each write (update, stock adjustment, create) is visible immediately. Removing the invalidation from any one of the three makes it fail.
 
 ## ADR-006: Simple JWT auth
 

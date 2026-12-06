@@ -50,7 +50,7 @@ erDiagram
     USERS ||--o{ IDEMPOTENCY_KEYS : sends
 
     USERS { guid Id PK; string Email UK; string PasswordHash; string FullName; string Role }
-    PRODUCTS { guid Id PK; string Sku UK; string Name; string Category; decimal Price; int StockOnHand; bool IsActive; int Version }
+    PRODUCTS { guid Id PK; string Sku UK; string Name; string Category; decimal Price; int StockOnHand; bool IsActive; datetime UpdatedUtc }
     CART_ITEMS { guid UserId PK,FK; guid ProductId PK,FK; int Quantity }
     ORDERS { guid Id PK; guid CustomerId FK; string Status; decimal Total; string PaymentId UK; datetime CreatedUtc; datetime ExpiresUtc; int Version }
     ORDER_LINES { guid OrderId PK,FK; guid ProductId PK; string Sku; string Name; decimal UnitPrice; int Quantity }
@@ -58,6 +58,8 @@ erDiagram
     IDEMPOTENCY_KEYS { guid UserId PK; string Key PK; string RequestHash; int StatusCode; json ResponseBody; datetime CreatedUtc }
     PROCESSED_WEBHOOKS { string EventId PK; datetime ProcessedUtc }
 ```
+
+`products.StockOnHand` also has a `CHECK (StockOnHand >= 0)` constraint as a last line of defence.
 
 ## 4. The four hard problems
 
