@@ -1,6 +1,10 @@
+using System.Text.Json.Serialization;
 using Microsoft.EntityFrameworkCore;
 using OrderFlow.Api.Data;
+using OrderFlow.Api.Features.Auth;
+using OrderFlow.Api.Features.Products;
 using OrderFlow.Api.Infrastructure;
+using OrderFlow.Api.Infrastructure.Auth;
 using Scalar.AspNetCore;
 using Serilog;
 
@@ -19,21 +23,29 @@ var redis = builder.Configuration.GetConnectionString("Redis")
 
 builder.Services.AddDbContext<OrderFlowDbContext>(options => options.UseMySQL(mySql));
 builder.Services.AddHostedService<DatabaseInitializer>();
-builder.Services.AddOrderFlowCaching(redis);
+builder.Services.AddOrderFlowCaching(redis, builder.Configuration);
 
 // A single clock for the whole app, so tests can control time.
 builder.Services.AddSingleton(TimeProvider.System);
 
 // Every error response uses the RFC 9457 ProblemDetails format.
 builder.Services.AddProblemDetails();
-builder.Services.AddOpenApi();
+builder.Services.AddExceptionHandler<DomainValidationExceptionHandler>();
+builder.Services.ConfigureHttpJsonOptions(o => o.SerializerOptions.Converters.Add(new JsonStringEnumConverter()));
+builder.Services.AddValidation();
+builder.Services.AddOpenApi(options => options.AddDocumentTransformer<BearerSecuritySchemeTransformer>());
 builder.Services.AddOrderFlowHealthChecks();
+builder.Services.AddOrderFlowAuth();
 
 var app = builder.Build();
 
 app.UseExceptionHandler();
 app.UseStatusCodePages();
 app.UseSerilogRequestLogging();
+
+app.UseAuthentication();
+app.UseAuthorization();
+app.UseRateLimiter();
 
 if (app.Environment.IsDevelopment())
 {
@@ -42,6 +54,8 @@ if (app.Environment.IsDevelopment())
 }
 
 app.MapOrderFlowHealthChecks();
+app.MapAuthEndpoints();
+app.MapProductEndpoints();
 
 app.Run();
 

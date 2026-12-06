@@ -9,8 +9,15 @@ public static class RedisSetup
     /// One shared Redis connection, used as the second level of <c>HybridCache</c> (ADR-005).
     /// The app still starts if Redis is down; readiness reports it, and the cache falls back to memory.
     /// </summary>
-    public static IServiceCollection AddOrderFlowCaching(this IServiceCollection services, string redisConnectionString)
+    public static IServiceCollection AddOrderFlowCaching(
+        this IServiceCollection services, string redisConnectionString, IConfiguration configuration)
     {
+        services.AddOptions<CacheOptions>()
+            .BindConfiguration(CacheOptions.SectionName)
+            .ValidateDataAnnotations()
+            .ValidateOnStart();
+        services.AddSingleton<ProductCache>();
+
         var options = ConfigurationOptions.Parse(redisConnectionString);
         options.AbortOnConnectFail = false;
         var connection = new Lazy<Task<IConnectionMultiplexer>>(
@@ -19,7 +26,7 @@ public static class RedisSetup
         services.AddSingleton(connection);
         services.AddStackExchangeRedisCache(o =>
         {
-            o.InstanceName = "orderflow:";
+            o.InstanceName = configuration[$"{CacheOptions.SectionName}:{nameof(CacheOptions.InstanceName)}"] ?? "orderflow:";
             o.ConnectionMultiplexerFactory = () => connection.Value;
         });
         services.AddHybridCache();
