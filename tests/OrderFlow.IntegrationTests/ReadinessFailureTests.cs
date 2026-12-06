@@ -28,6 +28,7 @@ public sealed class ReadinessFailureTests(ContainersFixture containers)
         {
             ["ConnectionStrings:OrderFlowDb"] = "Server=127.0.0.1;Port=1;Database=none;User=none;Password=none;Connection Timeout=2",
             ["Database:MigrateOnStartup"] = "false",
+            ["SeedAdmin:Email"] = null, // seeding needs the database
         });
 
         var response = await factory.CreateClient().GetAsync("/health/ready", Ct);

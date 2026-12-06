@@ -3,24 +3,62 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Time.Testing;
+using OrderFlow.Api.Data;
 
 namespace OrderFlow.IntegrationTests.Infrastructure;
 
-/// <summary>Boots the real OrderFlow.Api in memory against its own fresh MySQL database and the shared Redis.</summary>
-public sealed class OrderFlowApiFactory(ContainersFixture containers, IReadOnlyDictionary<string, string?>? settings = null)
-    : WebApplicationFactory<Program>
+/// <summary>
+/// Boots the real OrderFlow.Api in memory against its own fresh MySQL database and the shared Redis,
+/// with a controllable clock, test-only secrets and a counter of SQL queries against the products table.
+/// </summary>
+public sealed class OrderFlowApiFactory : WebApplicationFactory<Program>
 {
-    /// <summary>Starts at the real current time; tests move it forward to simulate expiry.</summary>
-    public FakeTimeProvider Time { get; } = new(DateTimeOffset.UtcNow);
+    public const string AdminEmail = "admin@orderflow.test";
+    public const string AdminPassword = "Admin-Password-123";
+
+    // Test-only key; real keys come from secrets / environment variables.
+    public const string TestSigningKey = "integration-tests-signing-key-0123456789-abcdef";
+
+    private readonly Dictionary<string, string?> _settings;
+
+    public OrderFlowApiFactory(ContainersFixture containers, IReadOnlyDictionary<string, string?>? settings = null)
+    {
+        // Defaults first; anything the test passes in wins.
+        _settings = new Dictionary<string, string?>
+        {
+            ["ConnectionStrings:OrderFlowDb"] = containers.NewDatabaseConnectionString(),
+            ["ConnectionStrings:Redis"] = containers.RedisConnectionString,
+            ["Database:MigrateOnStartup"] = "true",
+            ["Cache:InstanceName"] = $"test-{Guid.NewGuid():N}:", // test apps never see each other's cache entries
+            ["Jwt:SigningKey"] = TestSigningKey,
+            ["SeedAdmin:Email"] = AdminEmail,
+            ["SeedAdmin:Password"] = AdminPassword,
+            ["Auth:RateLimitPermitLimit"] = "10000",
+        };
+
+        foreach (var (key, value) in settings ?? new Dictionary<string, string?>())
+        {
+            _settings[key] = value;
+        }
+    }
+
+    /// <summary>Settings this app runs with, e.g. to start a second instance on the same database and cache.</summary>
+    public IReadOnlyDictionary<string, string?> Settings => _settings;
+
+    /// <summary>
+    /// Starts at the real current time; tests move it forward to simulate expiry. Each read advances
+    /// it by 1 ms, as a real clock would: HybridCache treats an entry stamped at the very instant of
+    /// a tag invalidation as invalidated, so a fully frozen clock would make every entry stale.
+    /// </summary>
+    public FakeTimeProvider Time { get; } = new(DateTimeOffset.UtcNow) { AutoAdvanceAmount = TimeSpan.FromMilliseconds(1) };
+
+    /// <summary>Counts SELECTs that read the products table, to observe cache hits and misses.</summary>
+    public SqlCounter ProductQueries { get; } = new("`products`");
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment("Testing");
-        builder.UseSetting("ConnectionStrings:OrderFlowDb", containers.NewDatabaseConnectionString());
-        builder.UseSetting("ConnectionStrings:Redis", containers.RedisConnectionString);
-        builder.UseSetting("Database:MigrateOnStartup", "true");
-
-        foreach (var (key, value) in settings ?? new Dictionary<string, string?>())
+        foreach (var (key, value) in _settings)
         {
             builder.UseSetting(key, value);
         }
@@ -29,6 +67,7 @@ public sealed class OrderFlowApiFactory(ContainersFixture containers, IReadOnlyD
         {
             services.RemoveAll<TimeProvider>();
             services.AddSingleton<TimeProvider>(Time);
+            services.ConfigureDbContext<OrderFlowDbContext>(o => o.AddInterceptors(ProductQueries));
         });
     }
 }
