@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    env:
+      DOTNET_NOLOGO: true
+      DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+
+      - name: Restore
+        run: dotnet restore
+
+      - name: Build
+        run: dotnet build --no-restore --configuration Release
+
+      # Integration tests start real MySQL and Redis containers via Testcontainers
+      # (Docker is available on GitHub-hosted Ubuntu runners).
+      - name: Test
+        run: dotnet test --no-build --configuration Release
+
+  docker-image:
+    runs-on: ubuntu-latest
+    needs: build-and-test
+    strategy:
+      matrix:
+        include:
+          - service: api
+            project: Api
+          - service: fakepay
+            project: FakePay
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build ${{ matrix.service }} container image
+        run: docker build -t orderflow-${{ matrix.service }}:ci -f src/OrderFlow.${{ matrix.project }}/Dockerfile .
